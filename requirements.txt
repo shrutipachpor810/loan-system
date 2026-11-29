@@ -1,0 +1,8 @@
+streamlit
+google-genai
+pydantic
+openpyxl
+python-dotenv
+gdown
+pillow
+pymupdf
