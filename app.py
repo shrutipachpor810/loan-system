@@ -13,6 +13,7 @@ import pipeline as P
 load_dotenv()
 st.set_page_config(page_title="Loan Document Extractor", layout="centered")
 st.title("Loan Document Extractor")
+st.write("Secrets found:", list(st.secrets.keys()))
 
 # Streamlit Cloud: copy keys from Secrets into environment variables
 try:
