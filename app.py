@@ -14,15 +14,31 @@ load_dotenv()
 st.set_page_config(page_title="Loan Document Extractor", layout="centered")
 st.title("Loan Document Extractor")
 
-api_key = os.getenv("GEMINI_API_KEY")
+# Streamlit Cloud: copy keys from Secrets into environment variables
+try:
+    for _k in ("GEMINI_API_KEY", "GOOGLE_DRIVE_API_KEY", "GEMINI_MODEL",
+               "GEMINI_WORKERS", "DRIVE_WORKERS", "GEMINI_PASSES", "GEMINI_MIN_INTERVAL"):
+        if _k in st.secrets and not os.getenv(_k):
+            os.environ[_k] = str(st.secrets[_k])
+except Exception:
+    pass  # no secrets file when running locally
+
+
+def _env(name: str, default: str = "") -> str:
+    """Read a setting and strip stray spaces/quotes (common when pasting keys)."""
+    return (os.getenv(name) or default).strip().strip('"').strip("'")
+
+
+api_key = _env("GEMINI_API_KEY")
 if not api_key:
-    st.error("GEMINI_API_KEY not found. Put it in the .env file (see .env.example).")
+    st.error("GEMINI_API_KEY not found. Add it in the app's Settings -> Secrets "
+             "(or in the .env file when running locally).")
     st.stop()
-drive_key = os.getenv("GOOGLE_DRIVE_API_KEY")
-model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-workers = int(os.getenv("GEMINI_WORKERS", "4"))
-dl_workers = int(os.getenv("DRIVE_WORKERS", "4"))   # lower = more stable on flaky networks
-fields = P.load_fields(os.getenv("FIELDS_FILE", "fields.xlsx"))
+drive_key = _env("GOOGLE_DRIVE_API_KEY")
+model = _env("GEMINI_MODEL", "gemini-3.5-flash")
+workers = int(_env("GEMINI_WORKERS", "4"))
+dl_workers = int(_env("DRIVE_WORKERS", "4"))   # lower = more stable on flaky networks
+fields = P.load_fields(_env("FIELDS_FILE", "fields.xlsx"))
 st.caption(f"{len(fields)} fields loaded | model: {model} | max {P.MAX_FILES} files per run")
 
 DRIVE_API = "https://www.googleapis.com/drive/v3/files"
@@ -74,7 +90,10 @@ def _compress_image(path: Path) -> Path:
 
 
 def _compress_pdf(path: Path) -> Path:
-    import fitz  # PyMuPDF
+    try:
+        import pymupdf as fitz  # newer PyMuPDF
+    except ImportError:
+        import fitz             # older PyMuPDF
     original_size = path.stat().st_size
     tmp = path.with_name(path.name + ".tmpcomp")
     doc = fitz.open(path)
@@ -259,29 +278,26 @@ def download_drive_folder(folder_id: str, dest: str, key: str, progress=None):
 
 
 # ------------------------------------------------------------------------- UI
-source = st.radio("Source", ["Upload files", "Local folder path", "Google Drive link"], horizontal=True)
-uploads, folder, drive_url = None, "", ""
+source = st.radio("Source", ["Upload files", "Google Drive link"], horizontal=True)
+uploads, drive_url = None, ""
 if source == "Upload files":
     uploads = st.file_uploader("Select all files from your folder (Ctrl+A in the dialog)",
                                type=[e.strip(".") for e in P.SUPPORTED], accept_multiple_files=True)
-elif source == "Local folder path":
-    folder = st.text_input("Folder path", placeholder=r"C:\loans\applicant1")
 else:
     drive_url = st.text_input("Drive folder link (must be shared as 'Anyone with the link')")
 
 if st.button("Extract", type="primary"):
     work = tempfile.mkdtemp()
     try:
-        src_dir = work
         if source == "Upload files":
-            for u in uploads or []:
+            if not uploads:
+                st.error("Please select at least one file."); st.stop()
+            for u in uploads:
                 (Path(work) / Path(u.name).name).write_bytes(u.getvalue())
             with st.spinner("Compressing large files..."):
                 b, a = compress_dir(work)
             if b > a:
                 st.info(f"Compressed files: {b/1e6:.1f} MB -> {a/1e6:.1f} MB")
-        elif source == "Local folder path":
-            src_dir = folder  # original files are never modified
         else:
             if not drive_url.strip():
                 st.error("Please paste a Google Drive folder link."); st.stop()
@@ -297,8 +313,8 @@ if st.button("Extract", type="primary"):
                         st.warning(f"{len(failed_dl)} file(s) could not be downloaded after {MAX_ATTEMPTS} "
                                    "attempts: " + ", ".join(failed_dl[:10]) + (" ..." if len(failed_dl) > 10 else ""))
                     if n_dl == 0:
-                        st.error("No files were downloaded. Check your internet/VPN/antivirus, and that the "
-                                 "folder is shared as 'Anyone with the link' and has PDF/PNG/JPG/WEBP files.")
+                        st.error("No files were downloaded. Check that the folder is shared as "
+                                 "'Anyone with the link' and has PDF/PNG/JPG/WEBP files.")
                         st.stop()
                     b = sum(p.stat().st_size for p in Path(work).iterdir() if p.is_file())
                     st.caption(f"Downloaded {n_dl} files ({b/1e6:.1f} MB after compression)")
@@ -317,9 +333,7 @@ if st.button("Extract", type="primary"):
                 st.error(f"{e}\n\nMake sure the Google Drive API is enabled for your API key's project "
                          "and the folder is shared as 'Anyone with the link'.")
                 st.stop()
-        if not Path(src_dir).is_dir():
-            st.error("Folder not found."); st.stop()
-        files, skipped = P.collect_files(src_dir)
+        files, skipped = P.collect_files(work)
         if not files:
             st.error("No supported files (PDF, PNG, JPG, WEBP) found."); st.stop()
         if skipped:

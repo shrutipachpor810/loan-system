@@ -6,3 +6,5 @@ python-dotenv
 gdown
 pillow
 pymupdf
+python-dotenv
+requests
